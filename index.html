@@ -57,6 +57,8 @@ const chapters = [
 let active = -1;
 let animation = 0;
 let update = 0;
+let previousFrame = 0;
+let finishedPhoto = null;
 let width = 0;
 let height = 0;
 let progress = 0;
@@ -174,11 +176,11 @@ function draw(p){
  ctx.save();
  ctx.translate((width-1530*scale)/2,baseY);
  ctx.scale(scale,scale);
- const blueprint=1-between(p,.10,.20);
- const framing=between(p,.26,.49);
- const shell=between(p,.52,.69);
- const finish=between(p,.66,.86);
- const lawn=between(p,.83,.96);
+ const blueprint=1-between(p,.08,.24);
+ const framing=between(p,.23,.54);
+ const shell=between(p,.46,.73);
+ const finish=between(p,.62,.90);
+ const lawn=between(p,.78,.98);
  const lit=between(p,.93,1);
  layer(lawn,()=>{
    shape(ctx,[[0,649],[399,610],[979,612],[1400,572],[1400,800],[0,800]],gradient(ctx,0,610,0,800,[[0,'#849550'],[.32,'#697c3b'],[1,'#3f532f']]));
@@ -186,7 +188,7 @@ function draw(p){
    for(let i=0;i<23;i++)oval(ctx,328+i*35,617-(i>18?i-18:0)*4,16,12,i%2?'#405f37':'#576e3a');
  });
  layer(between(p,.15,.26),()=>shape(ctx,slab,'#aaa197','#706957',2));
- layer(framing,()=>skeleton(602,604-framing*385,318,322+915*between(framing,0,.86)));
+ layer(framing*(1-between(p,.58,.79)),()=>skeleton(602,604-framing*385,318,322+915*between(framing,0,.86)));
  layer(shell,()=>{
    const panel=gradient(ctx,0,275,0,610,[[0,'#c89a63'],[1,'#98683f']]);
    clipAt(290,290+970*shell,208,630,()=>{
@@ -225,6 +227,24 @@ function draw(p){
    for(const x of [290,986,1200])shape(ctx,[[x-7,653],[x+7,639]],null,bright,2);
  });
  ctx.restore();
+ if(finishedPhoto) {
+   const photoAlpha=between(p,.77,.97);
+   layer(photoAlpha,()=>{
+     const compact=width/height<.95;
+     const scale=compact ? width/Math.min(finishedPhoto.width,finishedPhoto.height*1.4) : Math.max(width/finishedPhoto.width,height/finishedPhoto.height);
+     const w=finishedPhoto.width*scale,h=finishedPhoto.height*scale;
+     const x=(width-w)/2,y=compact ? height*.43-h*.51 : (height-h)/2;
+     if(compact){
+       const cover=Math.max(width/finishedPhoto.width,height/finishedPhoto.height);
+       ctx.drawImage(finishedPhoto,(width-finishedPhoto.width*cover)/2,(height-finishedPhoto.height*cover)/2,finishedPhoto.width*cover,finishedPhoto.height*cover);
+       ctx.fillStyle='#101b2070';ctx.fillRect(0,0,width,height);
+       ctx.save();
+       ctx.beginPath();ctx.roundRect(0,y,width,h,12);ctx.clip();
+     }
+     ctx.drawImage(finishedPhoto,x,y,w,h);
+     if(compact)ctx.restore();
+   });
+ }
 }
 const nav = document.querySelector('nav');
 const controls = chapters.map(([at,label])=>{
@@ -255,9 +275,20 @@ function stop(){
  animation=0;
  replay.textContent='Play sequence';
 }
-function sync(){
+function sync(now=performance.now()){
  update=0;
- if(!animation)show(range(scrollY,0,playbackHeight()));
+ if(animation)return;
+ const target=range(scrollY,0,playbackHeight());
+ const elapsed=previousFrame ? Math.min(45,now-previousFrame) : 16.7;
+ previousFrame=now;
+ const delta=target-progress;
+ if(motion.matches||Math.abs(delta)<.001){
+   show(target);
+   previousFrame=0;
+   return;
+ }
+ show(progress+delta*(1-Math.exp(-elapsed/90)));
+ update=requestAnimationFrame(sync);
 }
 replay.addEventListener('click',()=>{
  if(animation){stop();return;}
@@ -285,6 +316,12 @@ function resize(){
  ctx.setTransform(pixel,0,0,pixel,0,0);
  show(progress);
 }
+const finishImage = new Image();
+finishImage.addEventListener('load',()=>{
+ finishedPhoto=finishImage;
+ draw(progress);
+});
+finishImage.src='finish.webp';
 paintLandscape();
 new ResizeObserver(resize).observe(stage);
 resize();
