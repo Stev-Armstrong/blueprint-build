@@ -10,6 +10,7 @@
 body{margin:0;background:#101b20;color:#faf4e6;font:16px system-ui,sans-serif}
 main{height:470svh}
 .stage{height:100svh;min-height:350px;position:sticky;top:0;isolation:isolate;overflow:hidden;display:flex;flex-direction:column;justify-content:space-between;padding:clamp(18px,4.5vw,68px)}
+#build-status{position:absolute;top:46%;left:50%;transform:translateX(-50%);border-radius:10px;padding:10px 15px;background:#132027;color:#fff;max-width:85%;text-align:center}
 canvas{position:absolute;inset:0;width:100%;height:100%;z-index:-2}
 .stage::after{content:'';position:absolute;inset:0;z-index:-1;background:linear-gradient(0deg,#101719 0%,#101719d6 14%,transparent 46%),linear-gradient(180deg,#0c141b9c,transparent 23%);pointer-events:none}
 header{display:flex;justify-content:space-between;align-items:center;gap:12px}
@@ -30,6 +31,7 @@ input{width:100%;margin:12px 0 0;accent-color:#ffda8e;cursor:pointer}
 <main>
 <section class="stage" aria-label="Interactive construction sequence">
 <canvas aria-hidden="true"></canvas>
+<div id="build-status" role="status">Loading construction images…</div>
 <header><div class="brand">Fieldstone</div><button class="replay" type="button">Play sequence</button></header>
 <div class="bottom">
 <div><h1 id="title">From plan<br>to place.</h1><p id="description">Scroll to build the house.</p></div>
@@ -46,285 +48,224 @@ const slider = document.querySelector('input');
 const replay = document.querySelector('.replay');
 const title = document.querySelector('h1');
 const description = document.querySelector('#description');
+const status = document.querySelector('#build-status');
 const motion = matchMedia('(prefers-reduced-motion: reduce)');
 const chapters = [
-  [0,'Blueprint','From plan to place.','Scroll to build the house.'],
-  [.22,'Foundation','A solid footing.','The site is graded and the slab takes shape.'],
-  [.44,'Framing','The rooms rise.','Walls, joists and roof trusses define the house.'],
-  [.68,'Exterior','Weather-tight.','Roofing, siding and glazing close in the structure.'],
-  [.96,'Finish','Welcome home.','Landscaping and warm light finish the scene.']
+ [0,'Blueprint','From plan to place.','Scroll to build the house.'],
+ [.24,'Foundation','A solid footing.','The concrete slab establishes the footprint.'],
+ [.50,'Framing','The house takes shape.','The timber frame defines the gables, porch and openings.'],
+ [.74,'Exterior','The house closes in.','Sheathing and roofing cover the frame.'],
+ [1,'Finish','Welcome home.','The finished farmhouse and its landscaped grounds.']
 ];
-let active = -1;
-let animation = 0;
-let update = 0;
-let previousFrame = 0;
-let finishedPhoto = null;
+const sceneWidth = 1280;
+const sceneHeight = 720;
+const scene = document.createElement('canvas');
+scene.width=sceneWidth;
+scene.height=sceneHeight;
+const paint=scene.getContext('2d');
+const matte=document.createElement('canvas');
+matte.width=sceneWidth;
+matte.height=sceneHeight;
+const mask=matte.getContext('2d');
+const assets = ['grade.webp','foundation.webp','framing.webp','exterior.webp','finish.webp'];
+let photos = [];
 let width = 0;
 let height = 0;
-let progress = 0;
-const backdrop = document.createElement('canvas');
-backdrop.width = 1400;
-backdrop.height = 800;
-const bg = backdrop.getContext('2d');
-const range = (x,a,b) => Math.max(0,Math.min(1,(x-a)/(b-a)));
-const ease = x => x*x*(3-2*x);
-const between = (x,a,b) => ease(range(x,a,b));
-let seed = 90210;
-function random(){
-  seed = (Math.imul(1664525,seed)+1013904223) >>> 0;
-  return seed / 4294967296;
+let current = 0;
+let chapter = -1;
+let raf = 0;
+let autoStart = null;
+let lastFrame = 0;
+
+const clamp = value => Math.max(0,Math.min(1,value));
+function ramp(value,from,to) { return clamp((value-from)/(to-from)); }
+function smooth(value) { return value*value*(3-2*value); }
+
+function trace(points, color, lineWidth=1.3) {
+ paint.beginPath();
+ paint.moveTo(...points[0]);
+ for(const point of points.slice(1))paint.lineTo(...point);
+ paint.strokeStyle=color;
+ paint.lineWidth=lineWidth;
+ paint.stroke();
 }
-function shape(c,points,fill,stroke,size=1){
-  c.beginPath();
-  c.moveTo(...points[0]);
-  for(const point of points.slice(1)) c.lineTo(...point);
-  if(fill){c.closePath();c.fillStyle=fill;c.fill();}
-  if(stroke){c.strokeStyle=stroke;c.lineWidth=size;c.stroke();}
-}
-function oval(c,x,y,rx,ry,color){
-  c.beginPath();c.ellipse(x,y,rx,ry,0,0,Math.PI*2);c.fillStyle=color;c.fill();
-}
-function gradient(c,x,y,x2,y2,stops){
-  const g=c.createLinearGradient(x,y,x2,y2);
-  for(const [stop,color] of stops)g.addColorStop(stop,color);
-  return g;
-}
-function paintLandscape(){
-  bg.fillStyle=gradient(bg,0,0,0,545,[[0,'#739ba1'],[.55,'#c4d1bc'],[1,'#efe0b7']]);
-  bg.fillRect(0,0,1400,800);
-  for(let i=0;i<80;i++){
-    oval(bg,random()*1400,38+random()*170,20+random()*130,3+random()*15,'#fff6de0c');
-  }
-  for(let i=0;i<100;i++){
-    const x=random()*1400,y=340+random()*120;
-    oval(bg,x,y,18+random()*58,45+random()*90,['#849473','#778a70','#667e65','#536f5d'][i%4]);
-  }
-  for(let i=0;i<41;i++){
-    const x=i*36-15+random()*32, y=555+random()*31, h=160+random()*175+(x<250||x>1150?55:0);
-    shape(bg,[[x-6,y],[x+2,y-h*.9],[x+9,y]],'#524c37');
-    for(let j=0;j<140;j++){
-      const angle=random()*Math.PI*2, r=Math.sqrt(random());
-      const cx=x+Math.cos(angle)*r*(38+h*.14),cy=y-h*.7+Math.sin(angle)*r*h*.4;
-      const tone=cy<y-h*.72 ? ['#82945a','#a4a76c','#6f885d','#a7ac70'] : ['#455d46','#64784d','#4d674a','#748252'];
-      oval(bg,cx,cy,2+random()*15,2+random()*9,tone[j%4]);
-    }
-  }
-  shape(bg,[[0,558],[400,531],[1080,524],[1400,546],[1400,800],[0,800]],gradient(bg,0,525,0,800,[[0,'#847758'],[.48,'#9c8061'],[1,'#514836']]));
-  for(let i=0;i<3200;i++){
-    const y=550+random()*250,x=random()*1400;
-    oval(bg,x,y,2+random()*15,.5+random()*1.4,i%3===0?'#e8cc9d30':'#311f2030');
-  }
-}
-const front=[[324,366],[420,250],[516,366],[639,366],[720,270],[806,366],[982,366],[982,609],[324,609]];
-const wing=[[965,390],[1070,290],[1173,391],[1173,590],[965,609]];
-const side=[[1173,391],[1230,354],[1230,554],[1173,590]];
-const roof=[[419,249],[476,223],[795,223],[981,352],[982,367],[805,367],[720,270],[639,367],[517,367]];
-const wingRoof=[[1069,290],[1114,267],[1233,351],[1173,398]];
-const slab=[[295,602],[985,602],[1176,581],[1245,555],[1249,569],[1183,605],[990,626],[295,626]];
-const windows=[
- [389,315,61,56],[688,326,58,51],[558,397,64,59],[395,496,54,77],
- [554,493,55,79],[720,493,54,77],[838,490,54,80],[1001,464,50,78],[1090,451,48,78]
-];
-const cornice=[[309,470],[838,470],[931,442],[945,453],[849,485],[309,485]];
-function layer(alpha,draw){
- if(alpha<=0)return;
- ctx.save();ctx.globalAlpha*=alpha;draw();ctx.restore();
-}
-function clipAt(left,right,top,bottom,draw){
- ctx.save();ctx.beginPath();ctx.rect(left,top,right-left,bottom-top);ctx.clip();draw();ctx.restore();
-}
-function facade(points,fill){
- shape(ctx,points,fill,'#665748',2);
- ctx.save();ctx.clip();for(let y=245;y<615;y+=11){
-   shape(ctx,[[315,y],[1250,y]],null,'#3f342819',1);
-   shape(ctx,[[315,y+1],[1250,y+1]],null,'#fffaf535',1);
- }ctx.restore();
-}
-function glazing(x,y,w,h,lit){
- ctx.fillStyle='#f3eee1';ctx.fillRect(x-4,y-4,w+8,h+8);
- ctx.fillStyle=gradient(ctx,x,y,x+w,y+h,[[0,'#324a52'],[.55,'#24343b'],[1,'#60756f']]);
- ctx.fillRect(x,y,w,h);
- layer(lit,()=>{ctx.fillStyle=gradient(ctx,x,y,x+w,y+h,[[0,'#fff0b6'],[1,'#ce863b']]);ctx.fillRect(x,y,w,h);});
- shape(ctx,[[x,y+h*.47],[x+w,y+h*.47]],null,'#e3d9c3',2);
- shape(ctx,[[x+w*.5,y],[x+w*.5,y+h]],null,'#e3d9c3',2);
-}
-function skeleton(bottom,top,start,end){
- clipAt(start,end,top,bottom+11,()=>{
-   for(let x=324;x<1228;x+=24){
-     const high=x<518?Math.min(365,250+Math.abs(x-420)*1.18):
-       x>639&&x<806?270+Math.abs(x-720)*1.18:x>965?Math.min(385,290+Math.abs(x-1070)*.98):365;
-     shape(ctx,[[x,bottom],[x,Math.max(top,high)]],null,'#8b582c',10);
-     shape(ctx,[[x-2,bottom],[x-2,Math.max(top,high)]],null,'#e6b36d',5);
-   }
-   for(const y of [593,479,459,374]){
-     if(y>=top)shape(ctx,[[322,y],[1167,y]],null,'#d59854',8);
-   }
-   if(top<380){
-     for(const path of [front,wing,roof,wingRoof])shape(ctx,[...path,path[0]],null,'#e6b375',7);
-   }
- });
-}
-function draw(p){
- if(!width||!height)return;
- ctx.clearRect(0,0,width,height);
- const cover=Math.max(width/1400,height/800);
- const scale=Math.min(cover,width/1050);
- const centerY=height*(width<680?.38:.46);
- const baseY=centerY-420*scale;
- const backgroundY=Math.min(0,Math.max(height-800*cover,centerY-420*cover));
- ctx.drawImage(backdrop,(width-1400*cover)/2,backgroundY,1400*cover,800*cover);
- ctx.save();
- ctx.translate((width-1530*scale)/2,baseY);
- ctx.scale(scale,scale);
- const blueprint=1-between(p,.08,.24);
- const framing=between(p,.23,.54);
- const shell=between(p,.46,.73);
- const finish=between(p,.62,.90);
- const lawn=between(p,.78,.98);
- const lit=between(p,.93,1);
- layer(lawn,()=>{
-   shape(ctx,[[0,649],[399,610],[979,612],[1400,572],[1400,800],[0,800]],gradient(ctx,0,610,0,800,[[0,'#849550'],[.32,'#697c3b'],[1,'#3f532f']]));
-   shape(ctx,[[670,610],[735,610],[1057,800],[904,800]],'#afa18b');
-   for(let i=0;i<23;i++)oval(ctx,328+i*35,617-(i>18?i-18:0)*4,16,12,i%2?'#405f37':'#576e3a');
- });
- layer(between(p,.15,.26),()=>shape(ctx,slab,'#aaa197','#706957',2));
- layer(framing*(1-between(p,.58,.79)),()=>skeleton(602,604-framing*385,318,322+915*between(framing,0,.86)));
- layer(shell,()=>{
-   const panel=gradient(ctx,0,275,0,610,[[0,'#c89a63'],[1,'#98683f']]);
-   clipAt(290,290+970*shell,208,630,()=>{
-     for(const path of [roof,wingRoof,side,front,wing])facade(path,panel);
-     for(const [x,y,w,h] of windows){ctx.fillStyle='#3e332a';ctx.fillRect(x,y,w,h);}
-   });
- });
- layer(finish,()=>{
-   clipAt(297,297+962*finish,205,640,()=>{
-     const siding=gradient(ctx,0,250,0,610,[[0,'#fff6df'],[.6,'#e8dfc8'],[1,'#c5baa3']]);
-     const darkRoof=gradient(ctx,0,223,0,392,[[0,'#526264'],[1,'#263639']]);
-     for(const path of [roof,wingRoof])shape(ctx,path,darkRoof,'#ddd2b5',3);
-     facade(side,'#b8ad96');facade(front,siding);facade(wing,siding);
-     for(const [x,y,w,h] of windows)glazing(x,y,w,h,lit);
-     ctx.fillStyle='#695043';ctx.fillRect(641,512,51,96);
-     glazing(650,520,33,47,lit);
-     shape(ctx,cornice,darkRoof,'#e6d9bf',3);
-     for(const x of [327,464,622,786,845]){
-       shape(ctx,[[x,485],[x,607]],null,'#91816a',12);
-       shape(ctx,[[x-3,485],[x-3,605]],null,'#f2e2c9',5);
-     }
-   });
- });
- layer(blueprint,()=>{
-   ctx.shadowColor='#64daff';ctx.shadowBlur=14;
-   ctx.translate(0,between(p,.10,.20)*40);
-   const grid='#aeeaff8f', bright='#c6f2ff';
-   for(const path of [roof,wingRoof,side,front,wing,slab,cornice])shape(ctx,[...path,path[0]],'#12344e55',bright,2);
-   for(let x=330;x<978;x+=24)shape(ctx,[[x,370],[x,605]],null,grid);
-   for(let y=410;y<610;y+=37)shape(ctx,[[324,y],[983,y]],null,grid);
-   for(const [x,y,w,h] of windows){
-     shape(ctx,[[x,y],[x+w,y],[x+w,y+h],[x,y+h],[x,y]],null,bright,2);
-     shape(ctx,[[x,y],[x+w,y+h],[x+w,y],[x,y+h]],null,grid);
-   }
-   shape(ctx,[[248,646],[1260,646]],null,grid,2);
-   for(const x of [290,986,1200])shape(ctx,[[x-7,653],[x+7,639]],null,bright,2);
- });
- ctx.restore();
- if(finishedPhoto) {
-   const photoAlpha=between(p,.77,.97);
-   layer(photoAlpha,()=>{
-     const compact=width/height<.95;
-     const scale=compact ? width/Math.min(finishedPhoto.width,finishedPhoto.height*1.4) : Math.max(width/finishedPhoto.width,height/finishedPhoto.height);
-     const w=finishedPhoto.width*scale,h=finishedPhoto.height*scale;
-     const x=(width-w)/2,y=compact ? height*.43-h*.51 : (height-h)/2;
-     if(compact){
-       const cover=Math.max(width/finishedPhoto.width,height/finishedPhoto.height);
-       ctx.drawImage(finishedPhoto,(width-finishedPhoto.width*cover)/2,(height-finishedPhoto.height*cover)/2,finishedPhoto.width*cover,finishedPhoto.height*cover);
-       ctx.fillStyle='#101b2070';ctx.fillRect(0,0,width,height);
-       ctx.save();
-       ctx.beginPath();ctx.roundRect(0,y,width,h,12);ctx.clip();
-     }
-     ctx.drawImage(finishedPhoto,x,y,w,h);
-     if(compact)ctx.restore();
-   });
+function blueprint(amount){
+ if(amount<=0)return;
+ paint.save();
+ paint.scale(2,2);
+ paint.globalAlpha=amount;
+ paint.fillStyle='#081b3580';
+ paint.fillRect(0,0,640,360);
+ paint.shadowColor='#50b8ff';
+ paint.shadowBlur=5;
+ const edge='#b6edff';
+ const grid='#80cbff63';
+ const fine='#80cbff35';
+ const floor=275;
+ const mainOutline=[[116,192],[119,151],[185,93],[237,148],[299,147],[348,94],[400,148],[411,148],[417,186]];
+ const rightOutline=[[417,190],[492,139],[573,204],[573,266],[583,266],[583,221],[573,204]];
+ const roof=[[119,151],[129,101],[174,101],[185,93],[195,102],[336,102],[348,94],[359,102],[400,102],[416,151]];
+ for(let x=55;x<595;x+=18)trace([[x,85],[x,292]],fine,.6);
+ for(let y=85;y<293;y+=15)trace([[55,y],[594,y]],fine,.6);
+ trace(mainOutline,edge,1.8);
+ trace(rightOutline,edge,1.8);
+ trace(roof,edge,1.5);
+ trace([[54,197],[119,182],[415,182],[450,196],[54,197],[54,205],[445,205]],edge,1.6);
+ trace([[64,floor],[410,floor],[573,269],[585,267]],edge,1.6);
+ trace([[416,186],[451,186],[492,139]],edge);
+ for(const x of [65,82,115,153,209,249,305,362,410,444]){
+   trace([[x,204],[x,floor]],grid,1.3);
  }
+ for(const [x,y,w,h] of [[170,142,36,40],[329,142,37,40],[252,154,31,28],[164,212,40,49],[256,214,32,56],[332,210,44,48],[477,205,46,50]]){
+   trace([[x,y],[x+w,y],[x+w,y+h],[x,y+h],[x,y]],edge);
+   trace([[x+w/2,y],[x+w/2,y+h]],grid);
+   trace([[x,y+h*.55],[x+w,y+h*.55]],grid);
+ }
+ trace([[53,293],[583,293]],grid);
+ for(const x of [53,413,583])trace([[x-4,298],[x+4,288]],edge);
+ paint.restore();
 }
-const nav = document.querySelector('nav');
-const controls = chapters.map(([at,label])=>{
- const button=document.createElement('button');
- button.type='button';button.textContent=label;
- button.addEventListener('click',()=>seek(label==='Finish'?1:at));
- nav.append(button);return button;
-});
-function playbackHeight(){return main.offsetHeight-stage.offsetHeight;}
-function show(p){
- progress=p;
- draw(p);
- slider.value=Math.round(p*1000);
- const chapter=chapters.reduce((index,[at],i)=>p>=at-.001?i:index,0);
- if(chapter===active)return;
- active=chapter;
- title.textContent=chapters[chapter][2];
- description.textContent=chapters[chapter][3];
- controls.forEach((button,i)=>button.setAttribute('aria-current',String(i===chapter)));
+
+function drawCover(c,image,x,y,w,h){
+ const size=Math.max(w/image.naturalWidth,h/image.naturalHeight);
+ const iw=image.naturalWidth*size,ih=image.naturalHeight*size;
+ c.drawImage(image,x+(w-iw)/2,y+(h-ih)/2,iw,ih);
 }
-function seek(p){
- stop();
- scrollTo(0,p*playbackHeight());
- show(p);
-}
-function stop(){
- if(animation)cancelAnimationFrame(animation);
- animation=0;
- replay.textContent='Play sequence';
-}
-function sync(now=performance.now()){
- update=0;
- if(animation)return;
- const target=range(scrollY,0,playbackHeight());
- const elapsed=previousFrame ? Math.min(45,now-previousFrame) : 16.7;
- previousFrame=now;
- const delta=target-progress;
- if(motion.matches||Math.abs(delta)<.001){
-   show(target);
-   previousFrame=0;
+
+function buildLayer(index,amount){
+ if(amount<=0)return;
+ if(amount>=1){
+   drawCover(paint,photos[index],0,0,sceneWidth,sceneHeight);
    return;
  }
- show(progress+delta*(1-Math.exp(-elapsed/90)));
- update=requestAnimationFrame(sync);
+ mask.clearRect(0,0,sceneWidth,sceneHeight);
+ drawCover(mask,photos[index],0,0,sceneWidth,sceneHeight);
+ const feather=115;
+ const seam=sceneHeight+feather-amount*(sceneHeight+2*feather);
+ const gradient=mask.createLinearGradient(0,seam-feather,0,seam+feather);
+ gradient.addColorStop(0,'transparent');
+ gradient.addColorStop(1,'white');
+ mask.globalCompositeOperation='destination-in';
+ mask.fillStyle=gradient;
+ mask.fillRect(0,0,sceneWidth,sceneHeight);
+ mask.globalCompositeOperation='source-over';
+ paint.save();
+ paint.globalAlpha=smooth(clamp(amount*4));
+ paint.drawImage(matte,0,0);
+ paint.restore();
+}
+
+function render(p){
+ if(!width||!height||photos.length!==assets.length)return;
+ drawCover(paint,photos[0],0,0,sceneWidth,sceneHeight);
+ buildLayer(1,smooth(ramp(p,.11,.24)));
+ buildLayer(2,smooth(ramp(p,.25,.50)));
+ buildLayer(3,smooth(ramp(p,.51,.74)));
+ buildLayer(4,smooth(ramp(p,.75,1)));
+ blueprint(1-smooth(ramp(p,.07,.24)));
+ ctx.clearRect(0,0,width,height);
+ if(width/height<1.15){
+   drawCover(ctx,photos[0],0,0,width,height);
+   ctx.fillStyle='#102026a8';
+   ctx.fillRect(0,0,width,height);
+   const h=width*sceneHeight/sceneWidth;
+   ctx.drawImage(scene,0,height*.43-h/2,width,h);
+ }else{
+   const scale=Math.max(width/sceneWidth,height/sceneHeight);
+   const w=scale*sceneWidth,h=scale*sceneHeight;
+   ctx.drawImage(scene,(width-w)/2,(height-h)/2,w,h);
+ }
+}
+
+const nav=document.querySelector('nav');
+const controls=chapters.map(([at,label])=>{
+ const button=document.createElement('button');
+ button.type='button';
+ button.textContent=label;
+ button.addEventListener('click',()=>seek(at));
+ nav.append(button);
+ return button;
+});
+function travel(){return Math.max(1,main.offsetHeight-stage.offsetHeight);}
+function show(p){
+ current=p;
+ render(p);
+ slider.value=Math.round(p*1000);
+ const index=chapters.reduce((selected,[at],i)=>p>=at-.005?i:selected,0);
+ if(index===chapter)return;
+ chapter=index;
+ title.textContent=chapters[index][2];
+ description.textContent=chapters[index][3];
+ controls.forEach((button,i)=>button.setAttribute('aria-current',String(i===index)));
+}
+function stop(){
+ if(autoStart===null)return;
+ autoStart=null;
+ replay.textContent='Play sequence';
+}
+function schedule(){if(!raf)raf=requestAnimationFrame(tick);}
+function seek(p){
+ stop();
+ scrollTo(0,p*travel());
+ show(p);
+}
+function tick(now){
+ raf=0;
+ const dt=lastFrame?Math.min(48,now-lastFrame):16.7;
+ lastFrame=now;
+ if(autoStart!==null){
+   const p=clamp((now-autoStart)/14500);
+   scrollTo(0,p*travel());
+   show(p);
+   if(p===1)stop();
+   else schedule();
+   return;
+ }
+ const target=clamp(scrollY/travel());
+ const delta=target-current;
+ if(motion.matches||Math.abs(delta)<.0009){
+   show(target);
+   lastFrame=0;
+ }else{
+   show(current+delta*(1-Math.exp(-dt/76)));
+   schedule();
+ }
 }
 replay.addEventListener('click',()=>{
- if(animation){stop();return;}
+ if(autoStart!==null){stop();return;}
  if(motion.matches){seek(1);return;}
  seek(0);
+ autoStart=performance.now();
  replay.textContent='Pause sequence';
- const started=performance.now();
- function step(now){
-   const p=range(now-started,0,14500);
-   scrollTo(0,p*playbackHeight());
-   show(p);
-   if(p<1)animation=requestAnimationFrame(step);
-   else stop();
- }
- animation=requestAnimationFrame(step);
+ schedule();
 });
 slider.addEventListener('input',()=>seek(Number(slider.value)/1000));
-addEventListener('scroll',()=>{if(!update)update=requestAnimationFrame(sync);},{passive:true});
+addEventListener('scroll',schedule,{passive:true});
 addEventListener('wheel',stop,{passive:true});
 addEventListener('touchstart',event=>{if(!replay.contains(event.target))stop();},{passive:true});
 function resize(){
- width=stage.clientWidth;height=stage.clientHeight;
+ width=stage.clientWidth;
+ height=stage.clientHeight;
  const pixel=Math.min(devicePixelRatio,2);
- canvas.width=Math.round(width*pixel);canvas.height=Math.round(height*pixel);
+ canvas.width=Math.round(width*pixel);
+ canvas.height=Math.round(height*pixel);
  ctx.setTransform(pixel,0,0,pixel,0,0);
- show(progress);
+ render(current);
 }
-const finishImage = new Image();
-finishImage.addEventListener('load',()=>{
- finishedPhoto=finishImage;
- draw(progress);
-});
-finishImage.src='finish.webp';
-paintLandscape();
 new ResizeObserver(resize).observe(stage);
 resize();
-sync();
+show(clamp(scrollY/travel()));
+Promise.all(assets.map(path=>new Promise((resolve,reject)=>{
+ const image=new Image();
+ image.onload=()=>resolve(image);
+ image.onerror=()=>reject(new Error(path));
+ image.src=path;
+}))).then(images=>{
+ photos=images;
+ status.hidden=true;
+ render(current);
+}).catch(()=>{
+ status.textContent='The construction images could not load. Reload the page to retry.';
+});
 </script>
 </html>
